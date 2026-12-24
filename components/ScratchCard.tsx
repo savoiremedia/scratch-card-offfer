@@ -1,19 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { disposeScratchSound, startScratch, stopScratch, updateScratch } from "./scratchSound";
 
 type Prize = { code: string; discount: number };
 
 // weighted so big discounts are rare
 const DISCOUNTS: [number, number][] = [
-  [5, 20],
-  [10, 20],
-  [15, 15],
-  [20, 15],
-  [25, 10],
-  [30, 8],
-  [40, 7],
-  [50, 5],
+  [10, 35],
+  [20, 30],
+  [30, 22],
+  [40, 9],
+  [50, 4],
 ];
 
 const rand = (min: number, max: number) => min + Math.random() * (max - min);
@@ -34,6 +32,51 @@ function makePrize(): Prize {
 }
 
 const REVEAL_THRESHOLD = 0.5;
+
+// lifetime persistence — the same prize is returned on every refresh
+const PRIZE_STORAGE_KEY = "christmas_scratch_prize_v1";
+
+function loadPrize(): Prize | null {
+  try {
+    const raw = window.localStorage.getItem(PRIZE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<Prize>;
+    if (
+      typeof parsed.code === "string" &&
+      /^\d{6}$/.test(parsed.code) &&
+      typeof parsed.discount === "number" &&
+      [10, 20, 30, 40, 50].includes(parsed.discount)
+    ) {
+      return { code: parsed.code, discount: parsed.discount };
+    }
+  } catch {
+    // corrupted / unavailable storage — fall through to a fresh prize
+  }
+  return null;
+}
+
+function savePrize(prize: Prize) {
+  try {
+    window.localStorage.setItem(PRIZE_STORAGE_KEY, JSON.stringify(prize));
+  } catch {
+    // storage full or blocked — prize still works for this session
+  }
+}
+
+const CONFETTI_COLORS = ["#e8b923", "#c21f26", "#157a3c", "#ffffff", "#ffd966"];
+const CONFETTI = Array.from({ length: 36 }, (_, i) => ({
+  left: `${(i * 100) / 36 + Math.random() * 2}%`,
+  size: 6 + Math.random() * 8,
+  color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+  delay: Math.random() * 0.9,
+  dur: 1.7 + Math.random() * 1.3,
+  round: Math.random() > 0.5 ? "50%" : "2px",
+}));
+
+// TODO: WhatsApp number — digits only with country code (e.g. "919876543210")
+const WHATSAPP_NUMBER = "";
+// TODO: Google Apps Script Web App URL (deployed doPost that logs e.postData.contents)
+const LEADS_WEBHOOK_URL = "";
 
 /** Deterministic pseudo-random helper so foil edges look natural and consistent */
 function seeded(seed: number) {
@@ -174,6 +217,57 @@ function paintGoldFoil(ctx: CanvasRenderingContext2D, w: number, h: number) {
     ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
     ctx.stroke();
   }
+  ctx.restore();
+
+  // Embossed "SCRATCH COUPON" text stamped directly into the gold foil
+  ctx.save();
+  const label = "SCRATCH COUPON";
+  let fontSize = Math.max(28, Math.min(44, w * 0.084));
+  const setFont = (size: number) => {
+    ctx.font = `900 ${size}px ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  };
+  setFont(fontSize);
+
+  // Measure and clamp so the big text always fits cleanly with breathing room
+  let letterGap = Math.max(1.5, fontSize * 0.08);
+  const measureTotal = () => {
+    const chars = label.split("");
+    const widths = chars.map((ch) => ctx.measureText(ch).width);
+    const total =
+      widths.reduce((sum, cw) => sum + cw, 0) + letterGap * (chars.length - 1);
+    return { chars, widths, total };
+  };
+
+  let layout = measureTotal();
+  const maxAllowedWidth = w * 0.84;
+  if (layout.total > maxAllowedWidth) {
+    fontSize = Math.floor(fontSize * (maxAllowedWidth / layout.total));
+    letterGap = Math.max(1, fontSize * 0.07);
+    setFont(fontSize);
+    layout = measureTotal();
+  }
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const startX = (w - layout.total) / 2;
+  const centerY = h / 2;
+
+  const drawSpacedText = (offsetX: number, offsetY: number, fill: string) => {
+    ctx.fillStyle = fill;
+    let cursorX = startX;
+    for (let i = 0; i < layout.chars.length; i++) {
+      ctx.fillText(
+        layout.chars[i],
+        cursorX + layout.widths[i] / 2 + offsetX,
+        centerY + offsetY,
+      );
+      cursorX += layout.widths[i] + letterGap;
+    }
+  };
+
+  // Soft gold highlight bevel below-right + bold warm bronze-crimson stamped fill
+  drawSpacedText(1, 2, "rgba(255, 248, 200, 0.72)");
+  drawSpacedText(0, 0, "rgba(96, 30, 4, 0.9)");
   ctx.restore();
 }
 
@@ -360,6 +454,8 @@ export default function ScratchCard() {
 
   const [prize, setPrize] = useState<Prize | null>(null);
   const [revealed, setRevealed] = useState(false);
+  const [name, setName] = useState("");
+  const [claiming, setClaiming] = useState(false);
 
   // scratch overlay
   useEffect(() => {
@@ -373,6 +469,17 @@ export default function ScratchCard() {
     let moves = 0;
     let lastX = 0;
     let lastY = 0;
+    let lastMoveT = performance.now();
+    let stopTimer: ReturnType<typeof setTimeout> | null = null;
+
+    // silence the friction sound if the pointer stops moving
+    const scheduleSoundStop = () => {
+      if (stopTimer) clearTimeout(stopTimer);
+      stopTimer = setTimeout(() => {
+        stopTimer = null;
+        stopScratch();
+      }, 160);
+    };
 
     const setupSize = () => {
       const rect = host.getBoundingClientRect();
@@ -483,6 +590,7 @@ export default function ScratchCard() {
       }
       if (total > 0 && clear / total >= REVEAL_THRESHOLD && !revealedRef.current) {
         revealedRef.current = true;
+        stopScratch();
         setRevealed(true);
         showRevealedFrame();
       }
@@ -492,7 +600,15 @@ export default function ScratchCard() {
       if (revealedRef.current) return;
       if (!prizeMadeRef.current) {
         prizeMadeRef.current = true;
-        setPrize(makePrize());
+        // same prize forever: reuse the stored one, or create + persist it
+        const stored = loadPrize();
+        if (stored) {
+          setPrize(stored);
+        } else {
+          const fresh = makePrize();
+          savePrize(fresh);
+          setPrize(fresh);
+        }
       }
       drawing = true;
       canvas.setPointerCapture(e.pointerId);
@@ -500,16 +616,34 @@ export default function ScratchCard() {
       lastX = x;
       lastY = y;
       scratchAt(x, y);
+      lastMoveT = performance.now();
+      startScratch();
+      scheduleSoundStop();
     };
     const onMove = (e: PointerEvent) => {
       if (!drawing || revealedRef.current) return;
       const { x, y } = pos(e);
+
+      // pointer velocity drives the friction texture (before scratchAt
+      // overwrites the previous brush position)
+      const now = performance.now();
+      const dt = Math.max(8, now - lastMoveT);
+      const speed = Math.hypot(x - lastX, y - lastY) / dt; // px per ms
+      lastMoveT = now;
       scratchAt(x, y);
+      updateScratch(Math.min(1, speed / 3));
+      scheduleSoundStop();
+
       if (++moves % 12 === 0) checkProgress();
     };
     const onUp = () => {
       if (!drawing) return;
       drawing = false;
+      if (stopTimer) {
+        clearTimeout(stopTimer);
+        stopTimer = null;
+      }
+      stopScratch();
       if (!revealedRef.current) checkProgress();
     };
 
@@ -524,21 +658,53 @@ export default function ScratchCard() {
       canvas.removeEventListener("pointermove", onMove);
       canvas.removeEventListener("pointerup", onUp);
       canvas.removeEventListener("pointercancel", onUp);
+      if (stopTimer) clearTimeout(stopTimer);
+      stopScratch();
+      disposeScratchSound();
       resetRef.current = null;
       revealFrameRef.current = null;
     };
   }, []);
 
-  const handleReset = () => {
-    revealedRef.current = false;
-    prizeMadeRef.current = false;
-    setRevealed(false);
-    setPrize(null);
-    resetRef.current?.();
+  const handleClaim = () => {
+    const cleanName = name.trim();
+    if (!cleanName || !prize || claiming) return;
+    setClaiming(true);
+
+    // 1) log the lead to Google Apps Script (must never block the redirect)
+    const payload = {
+      name: cleanName,
+      code: prize.code,
+      discount: prize.discount,
+      openedAt: new Date().toISOString(),
+      source: "scratch-card",
+    };
+    if (LEADS_WEBHOOK_URL) {
+      fetch(LEADS_WEBHOOK_URL, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(payload),
+        mode: "no-cors",
+      }).catch(() => {
+        // ignore — user still gets their WhatsApp redirect
+      });
+    }
+
+    // 2) open WhatsApp with the coupon details pre-filled
+    const message = `Hi! 🎄 I'm ${cleanName}. My Christmas coupon ${prize.code} gives me ${prize.discount}% OFF!`;
+    const number = WHATSAPP_NUMBER.replace(/\D/g, "");
+    const url = number
+      ? `https://wa.me/${number}?text=${encodeURIComponent(message)}`
+      : `https://wa.me/?text=${encodeURIComponent(message)}`;
+
+    // play the gift animation first, then continue in THIS tab (no new tab)
+    setTimeout(() => {
+      window.location.assign(url);
+    }, 2000);
   };
 
   return (
-    <div className="flex flex-col items-center">
+    <div className="relative z-20 flex flex-col items-center">
       {/* Beveled glowing gold rim container */}
       <div
         className="relative w-[min(92vw,540px)] rounded-[40px] p-[4px] shadow-[0_0_26px_rgba(255,190,65,0.6),0_12px_36px_rgba(0,0,0,0.55)]"
@@ -628,14 +794,62 @@ export default function ScratchCard() {
       </div>
 
       {revealed && (
-        <div className="mt-5 flex justify-center">
+        <div className="mt-5 flex w-[min(92vw,540px)] flex-col items-center gap-3">
+          {/* Christmas velvet & gold-stitched name input */}
+          <div className="relative w-full rounded-full bg-gradient-to-b from-[#fff3b8] via-[#d99d24] to-[#9e6810] p-[2.5px] shadow-[0_0_18px_rgba(255,195,70,0.4),0_6px_18px_rgba(0,0,0,0.45)] transition focus-within:shadow-[0_0_24px_rgba(255,215,95,0.7),0_6px_18px_rgba(0,0,0,0.45)]">
+            <div className="flex items-center rounded-full bg-gradient-to-b from-[#7a0409] to-[#4f0104] p-[3px]">
+              <div className="flex w-full items-center gap-2.5 rounded-full border border-dashed border-[#f7d983]/65 px-4 py-1.5 transition focus-within:border-[#fff0b5]">
+                <SnowflakeIcon className="h-5 w-5 shrink-0 opacity-90" />
+                <input
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Enter your name to claim 🎁"
+                  maxLength={50}
+                  autoComplete="name"
+                  className="w-full bg-transparent py-1 text-center text-sm font-bold tracking-wide text-[#fff8e1] placeholder:font-medium placeholder:text-[#f7dfb0]/65 outline-none"
+                />
+                <SnowflakeIcon className="h-5 w-5 shrink-0 opacity-90" />
+              </div>
+            </div>
+          </div>
+
           <button
             type="button"
-            onClick={handleReset}
-            className="rounded-full border border-[#f5d27a]/75 bg-black/30 px-5 py-2 text-xs font-semibold tracking-wide text-[#fff3cf] shadow-md backdrop-blur-xs transition hover:bg-black/45 active:scale-95"
+            onClick={handleClaim}
+            disabled={name.trim().length === 0 || claiming}
+            
+            className="w-full cursor-pointer rounded-full border-2 border-[#ffe08a] bg-gradient-to-r from-[#157a3c] via-[#1a8f48] to-[#0f6231] px-5 py-3 text-sm font-black tracking-wide text-[#fffbe6] shadow-[0_0_20px_rgba(255,200,70,0.4),0_8px_20px_rgba(0,0,0,0.4)] transition hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none"
           >
-            🎁 Scratch another card
+            🎄 Claim your gift on WhatsApp 
           </button>
+        </div>
+      )}
+
+      {/* Christmas gift-opening animation before the WhatsApp redirect */}
+      {claiming && (
+        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden bg-black/65 backdrop-blur-sm">
+          {CONFETTI.map((c, i) => (
+            <span
+              key={i}
+              className="anim-confetti pointer-events-none absolute top-0 block"
+              style={{
+                left: c.left,
+                width: c.size,
+                height: c.size * 1.5,
+                background: c.color,
+                borderRadius: c.round,
+                animationDelay: `${c.delay}s`,
+                animationDuration: `${c.dur}s`,
+              }}
+            />
+          ))}
+          <div className="anim-gift-pop text-[120px] leading-none">
+            <span className="anim-gift-shake inline-block">🎁</span>
+          </div>
+          <p className="mt-5 text-sm font-black tracking-widest text-yellow-100 drop-shadow-[0_2px_6px_rgba(0,0,0,0.6)]">
+            Opening WhatsApp…
+          </p>
         </div>
       )}
     </div>

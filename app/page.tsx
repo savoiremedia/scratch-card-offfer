@@ -5,7 +5,7 @@ import ScratchCard from "@/components/ScratchCard";
 const Home = () => {
   return (
     <main className="relative flex min-h-screen items-center justify-center p-4">
-      {/* <Snowfall /> */}
+      <Snowfall />
       <ScratchCard />
     </main>
   );

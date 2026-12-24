@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 
 type Shape = "dot" | "star" | "diamond" | "cross" | "hex" | "drop";
 
@@ -126,14 +126,11 @@ function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, r: number) {
 export default function Snowfall() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const cleaningRef = useRef(false);
-  const [hintVisible, setHintVisible] = useState(true);
-
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-
     let W = 0;
     let H = 0;
     let raf = 0;
@@ -195,9 +192,9 @@ export default function Snowfall() {
       f.shape = SHAPES[Math.floor(Math.random() * SHAPES.length)];
     }
 
-    // spread an amount of snow over the landing columns so the pile grows into mounds
-    function deposit(col: number, amount: number) {
-      const n = heights.length;
+    // spread an amount of snow across a heightmap so piles grow into mounds
+    function spread(arr: number[], col: number, amount: number, cap: number) {
+      const n = arr.length;
       const half = Math.max(1, Math.round(amount / 4));
       let total = 0;
       for (let d = -half; d <= half; d++) total += half + 1 - Math.abs(d);
@@ -205,8 +202,12 @@ export default function Snowfall() {
         const i = col + d;
         if (i < 0 || i >= n) continue;
         const w = (half + 1 - Math.abs(d)) / total;
-        heights[i] = Math.min(pileMax(), heights[i] + amount * w);
+        arr[i] = Math.min(cap, arr[i] + amount * w);
       }
+    }
+
+    function deposit(col: number, amount: number) {
+      spread(heights, col, amount, pileMax());
     }
 
     function wipe(px: number, py: number) {
@@ -359,7 +360,6 @@ export default function Snowfall() {
       pointerDown = true;
       pointerX = e.clientX;
       pointerY = e.clientY;
-      setHintVisible(false);
     }
     function onPointerMove(e: PointerEvent) {
       if (!pointerDown) return;
