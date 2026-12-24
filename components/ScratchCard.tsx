@@ -76,7 +76,7 @@ const CONFETTI = Array.from({ length: 36 }, (_, i) => ({
 // TODO: WhatsApp number — digits only with country code (e.g. "919876543210")
 const WHATSAPP_NUMBER = "+919588667449";
 // TODO: Google Apps Script Web App URL (deployed doPost that logs e.postData.contents)
-const LEADS_WEBHOOK_URL = "";
+const LEADS_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbxZ-DqWx4msjD-uCeMyw3qmFJ1AqicGvaGsYeCBzXx-8dMRa2hQFaMR4dTydynr95Vl/exec";
 
 /** Deterministic pseudo-random helper so foil edges look natural and consistent */
 function seeded(seed: number) {
