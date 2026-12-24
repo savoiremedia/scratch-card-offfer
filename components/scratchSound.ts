@@ -41,7 +41,7 @@ function ensureContext(): boolean {
       gain.connect(ctx.destination);
       noiseSrc.start();
     }
-    if (ctx.state === "suspended") void ctx.resume();
+    unlock(ctx);
     return true;
   } catch {
     ctx = null;
@@ -49,11 +49,31 @@ function ensureContext(): boolean {
   }
 }
 
+/**
+ * Mobile (esp. iOS Safari) keeps AudioContext suspended until it is resumed
+ * inside a real user gesture — and even then often needs a tiny silent buffer
+ * to actually unlock audio output.
+ */
+function unlock(c: AudioContext) {
+  if (c.state === "running") return;
+  try {
+    const silent = c.createBuffer(1, 1, 22050);
+    const src = c.createBufferSource();
+    src.buffer = silent;
+    src.connect(c.destination);
+    src.start(0);
+  } catch {
+    // ignore — resume below is the important part
+  }
+  void c.resume().catch(() => {});
+}
+
 /** begin scratching — ramps the noise in */
 export function startScratch() {
   if (!ensureContext() || !ctx || !gain) return;
+  unlock(ctx); // mobile: re-assert inside every gesture
   gain.gain.cancelScheduledValues(ctx.currentTime);
-  gain.gain.setTargetAtTime(0.1, ctx.currentTime, 0.03);
+  gain.gain.setTargetAtTime(0.12, ctx.currentTime, 0.03);
 }
 
 /**
@@ -62,11 +82,12 @@ export function startScratch() {
  */
 export function updateScratch(intensity: number) {
   if (!ctx || !gain || !filter) return;
+  if (ctx.state !== "running") unlock(ctx);
   const t = ctx.currentTime;
   const k = Math.max(0, Math.min(1, intensity));
   // faster drag → higher, brighter, louder friction
   filter.frequency.setTargetAtTime(1700 + k * 3400 + Math.random() * 450, t, 0.04);
-  gain.gain.setTargetAtTime(0.05 + k * 0.13, t, 0.05);
+  gain.gain.setTargetAtTime(0.07 + k * 0.14, t, 0.05);
 }
 
 /** stop scratching — quick fade out to avoid clicks */
