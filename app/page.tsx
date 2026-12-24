@@ -7,7 +7,9 @@ import Image from "next/image";
 const Home = () => {
   return (
     <main className="relative flex min-h-screen items-center justify-center p-4">
-      <Image src="/savoire-logo.jpeg" alt="Savoire Logo" width={200} height={100} className="absolute top-5 right-20 rounded-2xl" /> 
+      <div className="absolute top-5 left-1/2 -translate-x-1/2">
+      <Image src="/savoire-logo.jpeg" alt="Savoire Logo" width={150} height={50} className="" /> 
+      </div>
       <Snowfall />
       <BgMusic />
       <ScratchCard />
