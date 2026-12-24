@@ -74,7 +74,7 @@ const CONFETTI = Array.from({ length: 36 }, (_, i) => ({
 }));
 
 // TODO: WhatsApp number — digits only with country code (e.g. "919876543210")
-const WHATSAPP_NUMBER = "";
+const WHATSAPP_NUMBER = "+919588667449";
 // TODO: Google Apps Script Web App URL (deployed doPost that logs e.postData.contents)
 const LEADS_WEBHOOK_URL = "";
 
